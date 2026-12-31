@@ -1,0 +1,438 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Walk test</title>
+<style>
+:root{--deep:#0f4c5c;--deeper:#0a3642;--sun:#ffb627;--paper:#fffdf8;--ink:#14262c;--soft:#4c6067;--line:#d5dcda;--good:#0b6b4b;--bad:#b3261e}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--paper);color:var(--ink);font:17px/1.5 Roboto,system-ui,sans-serif}
+main,header>div{max-width:560px;margin:0 auto;padding:0 20px}
+header{background:var(--deep);color:#fff;padding:24px 0 28px}
+h1{font-size:34px;line-height:1.05;margin:0 0 6px;font-weight:800}
+h2{font-size:21px;line-height:1.2;margin:34px 0 8px}
+p{margin:0 0 12px}
+header p{margin:0}
+#map{display:block;width:100%;height:auto;margin:18px 0}
+#check{margin:0 0 16px;font-weight:500}
+button{font:inherit;font-weight:700;min-height:48px;border-radius:12px;border:2px solid var(--deep);background:transparent;color:var(--deep);padding:10px 18px;cursor:pointer}
+button:focus-visible{outline:4px solid #1b6fd0;outline-offset:2px}
+button:disabled{opacity:.5}
+.main{display:block;width:100%;min-height:64px;font-size:21px;background:var(--sun);border-color:var(--sun);color:#221600}
+.row{display:flex;flex-wrap:wrap;gap:10px;margin-top:14px}
+#verdict{font-size:19px;font-weight:700}
+#loops{list-style:none;margin:0;padding:0}
+#loops li{border-top:1px solid var(--line);padding:14px 0}
+#loops .top{display:flex;justify-content:space-between;align-items:center;gap:12px}
+#loops b{font-size:19px;flex:1;white-space:nowrap}
+#loops p{margin:2px 0 0;color:var(--soft)}
+#loops button{border:0;padding:8px 0 8px 12px;font-weight:500;flex:none}
+.good{color:var(--good)}.bad{color:var(--bad)}
+ol{padding-left:22px;margin:0}
+ol li{margin-bottom:8px}
+#said{min-height:1.5em;margin-top:10px;color:var(--soft)}
+footer{height:40px}
+
+/* Shown over the camera view while tracking */
+#walk{display:none;position:fixed;inset:0;flex-direction:column;justify-content:space-between;color:#fff;font-size:20px}
+#walk.on{display:flex}
+#walk:xr-overlay{display:flex}
+#walk>div{background:var(--deeper);padding:20px}
+#walk .big{font-size:60px;line-height:1.05;font-weight:800;font-variant-numeric:tabular-nums;margin:0}
+#walk p{margin:0 0 6px}
+#state{font-weight:700}
+#walk.lost .panel{background:var(--bad)}
+#walk .quiet{display:block;width:100%;margin-top:10px;border-color:transparent;color:#fff;font-weight:500}
+</style>
+</head>
+<body>
+<header><div>
+  <h1>Walk test</h1>
+  <p>Can this phone keep track of where it is around a 100 m loop?</p>
+  <svg id="map" viewBox="0 0 320 220" role="img" aria-label="Map of your loops, seen from above"></svg>
+  <p id="check" role="status">Checking this phone…</p>
+  <button id="open" class="main" disabled>Open the camera</button>
+</div></header>
+<main>
+  <h2>Your loops</h2>
+  <p id="verdict"></p>
+  <ul id="loops"></ul>
+  <div class="row" id="tools" hidden>
+    <button id="save">Save the log file</button>
+    <button id="copy">Copy the results</button>
+    <button id="clear">Clear all loops</button>
+  </div>
+  <p id="said" role="status"></p>
+
+  <h2>How to walk a loop</h2>
+  <ol>
+    <li>Pick a dry, paved loop of about 100 m that passes a tower and has no cars. Go in daylight.</li>
+    <li>Mark a start spot with chalk or tape. Every loop starts and ends on it.</li>
+    <li>Hold the phone upright at thigh height, about 0.6 m, with the back camera facing ahead. That is where the robot will carry it.</li>
+    <li>Tap <b>Open the camera</b>, then stand on the mark and tap <b>Start the loop</b>.</li>
+    <li>Walk slowly, and watch the path, not the screen. The phone buzzes if it loses track.</li>
+    <li>Stop on the same mark, facing the same way, and tap <b>I’m back on my mark</b>.</li>
+  </ol>
+  <p style="margin-top:12px">Do five loops, some in the morning and some in the evening. A loop passes if it ends within 2 m of the start and tracking was never lost. The phone passes if four of the five loops do.</p>
+
+  <h2>What it saves</h2>
+  <p>Only positions and times, ten times a second, in this browser on this phone. It saves no pictures and sends nothing anywhere.</p>
+</main>
+<footer></footer>
+
+<div id="walk">
+  <div class="panel">
+    <p id="state" role="status"></p>
+    <p class="big" id="metres"></p>
+    <p id="hint"></p>
+  </div>
+  <div>
+    <button id="go" class="main"></button>
+    <button id="quit" class="quiet">Stop without saving</button>
+  </div>
+</div>
+
+<script>
+// ---------- Measuring. No page or camera code here, so it can be tested alone. ----------
+const RULES = {loops: 5, need: 4, maxError: 2, nearMiss: 4, minMetres: 80, lostMs: 500, steadyMs: 1500, logMs: 100, averageMs: 500};
+
+const flat = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);   // distance over the ground; y is up
+function mean(list) {
+  const s = {x: 0, y: 0, z: 0};
+  for (const p of list) { s.x += p.x; s.y += p.y; s.z += p.z; }
+  return {x: s.x / list.length, y: s.y / list.length, z: s.z / list.length};
+}
+
+class Recorder {
+  constructor() {
+    this.walking = false;
+    this.recent = [];        // good positions from the last half second
+    this.last = null;        // newest good position
+    this.lastT = null;       // when it was seen
+    this.steadyFrom = null;  // start of the current unbroken stretch
+  }
+  isLost(t) { return this.lastT === null || t - this.lastT > RULES.lostMs; }
+  isSteady(t) { return !this.isLost(t) && t - this.steadyFrom >= RULES.steadyMs; }
+
+  // Call once per camera frame. p is {x,y,z} in metres, or null when the phone doesn't know.
+  frame(t, p) {
+    if (p) this.good(t, p);
+    else if (this.walking && !this.lossOpen && this.isLost(t)) { this.lossOpen = true; this.losses++; }
+    if (this.walking && t >= this.nextLog) {
+      const row = [Math.round(t - this.startT)];
+      if (p) row.push(+(p.x - this.start.x).toFixed(3), +(p.y - this.start.y).toFixed(3), +(p.z - this.start.z).toFixed(3));
+      this.rows.push(row);
+      this.nextLog += RULES.logMs;
+      if (this.nextLog <= t) this.nextLog = t + RULES.logMs;
+    }
+  }
+  good(t, p) {
+    const gap = this.lastT === null ? Infinity : t - this.lastT;
+    if (gap > RULES.lostMs) {
+      this.steadyFrom = t;
+      this.recent = [];
+      if (this.walking) {
+        if (!this.lossOpen) this.losses++;   // frames stopped altogether, for example during a call
+        this.lossOpen = false;
+        this.lostMs += gap;
+      }
+    } else if (this.walking) {
+      // Nobody walks this fast: the phone has corrected its own position.
+      const step = flat(p, this.last);
+      if (step > 0.3 + 3 * gap / 1000) {
+        this.jump = Math.max(this.jump, step);
+        this.anchor.x += p.x - this.last.x;  // keep the correction out of the distance walked
+        this.anchor.z += p.z - this.last.z;
+        this.recent = [];
+      }
+    }
+    if (this.walking) {
+      const moved = flat(p, this.anchor);
+      if (moved >= 0.25) { this.metres += moved; this.anchor = {...p}; }  // ignores hand shake
+    }
+    this.last = p;
+    this.lastT = t;
+    this.recent.push({t, ...p});
+    while (t - this.recent[0].t > RULES.averageMs) this.recent.shift();
+  }
+  // Chrome says the origin of its map has moved, so earlier positions no longer line up.
+  originReset() { if (this.walking) { this.losses++; this.originMoved = true; } }
+
+  begin(t) {
+    this.start = mean(this.recent);
+    this.anchor = {...this.start};
+    Object.assign(this, {walking: true, startT: t, nextLog: t, rows: [], metres: 0, losses: 0, lostMs: 0, jump: 0, lossOpen: false, originMoved: false});
+  }
+  end(t, stopped = false) {
+    const lost = this.isLost(t);
+    if (lost) {
+      this.lostMs += t - this.lastT;
+      if (!this.lossOpen) this.losses++;
+    }
+    this.walking = false;
+    const known = !lost && !this.originMoved;
+    const finish = known ? mean(this.recent) : null;
+    return {
+      stopped, seconds: Math.round((t - this.startT) / 1000), metres: +this.metres.toFixed(1),
+      error: known ? +flat(finish, this.start).toFixed(2) : null,
+      height: known ? +(finish.y - this.start.y).toFixed(2) : null,
+      losses: this.losses, lostSeconds: +(this.lostMs / 1000).toFixed(1), jump: +this.jump.toFixed(2), rows: this.rows
+    };
+  }
+}
+
+function judge(l) {
+  if (l.stopped) return {counts: false, pass: false, why: 'Stopped early, so it doesn’t count.'};
+  if (l.losses) return {counts: true, pass: false, why: l.error === null ? 'Tracking was lost, so the end point isn’t known.' : 'Tracking was lost on the way.'};
+  if (l.metres < RULES.minMetres) return {counts: false, pass: false, why: `The loop is too short to count. It needs about 100 m.`};
+  if (l.error > RULES.maxError) return {counts: true, pass: false, why: 'It ended more than 2 m from the start.'};
+  return {counts: true, pass: true, why: 'It ended within 2 m of the start.'};
+}
+
+function overall(loops) {
+  const counted = loops.filter(l => judge(l).counts).slice(0, RULES.loops);
+  const passed = counted.filter(l => judge(l).pass).length, failed = counted.length - passed;
+  const score = `${passed} of ${counted.length} loop${counted.length === 1 ? '' : 's'} passed.`;
+  if (passed >= RULES.need) return {done: true, ok: true, text: `${score} This phone tracks well enough for the robot.`};
+  if (failed > RULES.loops - RULES.need) {
+    const near = counted.every(l => judge(l).pass || (!l.losses && l.error <= RULES.nearMiss));
+    return {done: true, ok: false, text: `${score} Don’t buy the parts yet. ` + (near
+      ? 'The error is small enough to fix with printed markers every 8 m instead of 15 m.'
+      : 'Try another route or an indoor lobby. Save the log and clear these loops first.')};
+  }
+  if (!counted.length) return {done: false, ok: false, text: 'No loops yet. You need four good ones out of five.'};
+  const left = RULES.need - passed;
+  return {done: false, ok: false, text: `${score} ${left} more pass${left === 1 ? '' : 'es'} needed.`};
+}
+
+const trackingText = l => l.losses ? `lost ${l.losses} time${l.losses === 1 ? '' : 's'}, ${l.lostSeconds} s in all` : 'never lost';
+const errorText = l => l.error === null ? 'not known' : `${l.error.toFixed(1)} m`;
+
+function toCsv(loops) {
+  const out = ['loop,started,time_s,x_m,height_m,z_m,tracking'];
+  loops.forEach((l, i) => l.rows.forEach(r => out.push([i + 1, l.when, (r[0] / 1000).toFixed(1), r[1] ?? '', r[2] ?? '', r[3] ?? '', r.length > 1 ? 1 : 0].join())));
+  return out.join('\r\n') + '\r\n';
+}
+function toSummary(loops) {
+  return ['Walk test: ' + overall(loops).text, ...loops.map((l, i) => {
+    const j = judge(l);
+    return `Loop ${i + 1} (${l.when}): ${j.counts ? (j.pass ? 'pass' : 'fail') : 'not counted'}. Walked ${l.metres.toFixed(0)} m in ${l.seconds} s, end error ${errorText(l)}, tracking ${trackingText(l)}, biggest sudden correction ${l.jump.toFixed(1)} m.`;
+  })].join('\n');
+}
+
+// Path with the start at 0,0, turned so the first few metres point up the map.
+function mapPath(l) {
+  const pts = l.rows.filter(r => r.length > 1).map(r => ({x: r[1], y: r[3]}));
+  const ahead = pts.find(p => Math.hypot(p.x, p.y) >= 5) || pts[pts.length - 1] || {x: 0, y: -1};
+  const turn = -Math.PI / 2 - Math.atan2(ahead.y, ahead.x), c = Math.cos(turn), s = Math.sin(turn);
+  return pts.filter((p, i) => i % 5 === 0 || i === pts.length - 1).map(p => ({x: p.x * c - p.y * s, y: p.x * s + p.y * c}));
+}
+
+if (typeof module !== 'undefined') module.exports = {RULES, Recorder, judge, overall, toCsv, toSummary, mapPath};
+
+// ---------- The page ----------
+if (typeof document !== 'undefined') {
+  const $ = id => document.getElementById(id), KEY = 'walk-test-1';
+  let loops = [], session = null, rec = null, finishing = false;
+  try { loops = JSON.parse(localStorage.getItem(KEY)) || []; } catch { loops = []; }
+
+  const say = text => { $('said').textContent = text; };
+  function store() {
+    try { localStorage.setItem(KEY, JSON.stringify(loops)); return true; }
+    catch { say('This phone wouldn’t store the loop. Tap “Save the log file” before you close the page.'); return false; }
+  }
+  // First tap asks, second tap does it.
+  function twoTaps(button, ask, act) {
+    const plain = button.textContent;
+    let armed = false;
+    button.onclick = () => {
+      if (armed) return act();
+      armed = true; button.textContent = ask;
+      setTimeout(() => { armed = false; button.textContent = plain; }, 4000);
+    };
+  }
+
+  function drawMap() {
+    const NS = 'http://www.w3.org/2000/svg', svg = $('map'), W = 320, H = 220;
+    const add = (tag, attrs, text) => {
+      const e = document.createElementNS(NS, tag);
+      for (const k in attrs) e.setAttribute(k, attrs[k]);
+      if (text) e.textContent = text;
+      svg.append(e);
+    };
+    svg.replaceChildren();
+    const paths = loops.map(l => ({pts: mapPath(l), pass: judge(l).pass, ended: l.error !== null})).filter(p => p.pts.length > 1);
+    const example = !paths.length;
+    if (example) paths.push({example, pts: [[0,0],[0,-14],[2,-20],[8,-22],[26,-22],[32,-20],[34,-14],[34,-4],[32,2],[26,4],[6,4],[1,3],[0,0]].map(([x, y]) => ({x, y}))});
+    let x0 = -4, x1 = 4, y0 = -4, y1 = 4;
+    for (const p of paths) for (const q of p.pts) { x0 = Math.min(x0, q.x); x1 = Math.max(x1, q.x); y0 = Math.min(y0, q.y); y1 = Math.max(y1, q.y); }
+    const k = Math.min((W - 40) / (x1 - x0), (H - 56) / (y1 - y0));
+    const X = x => W / 2 + (x - (x0 + x1) / 2) * k, Y = y => (H - 20) / 2 + (y - (y0 + y1) / 2) * k;
+    add('circle', {cx: X(0), cy: Y(0), r: Math.max(2 * k, 5), fill: '#ffb627'});
+    for (const p of paths) {
+      add('polyline', {points: p.pts.map(q => `${X(q.x).toFixed(1)},${Y(q.y).toFixed(1)}`).join(' '), fill: 'none', stroke: p.example ? '#8fb7c0' : p.pass ? '#ffffff' : '#ff9d8a', 'stroke-width': 2.5, 'stroke-linejoin': 'round', ...(p.example ? {'stroke-dasharray': '6 6'} : {})});
+      const e = p.pts[p.pts.length - 1];
+      if (p.ended) add('circle', {cx: X(e.x), cy: Y(e.y), r: 4, fill: p.pass ? '#ffffff' : '#ff9d8a', stroke: '#0a3642', 'stroke-width': 1.5});
+    }
+    const words = {fill: '#fff', 'font-size': 12};
+    add('line', {x1: 20, x2: 20 + 10 * k, y1: H - 8, y2: H - 8, stroke: '#fff', 'stroke-width': 2});
+    add('text', {...words, x: 26 + 10 * k, y: H - 4}, '10 m');
+    add('text', {...words, x: W - 16, y: H - 4, 'text-anchor': 'end'}, 'Yellow: 2 m around the start');
+    if (example) add('text', {...words, x: X(17), y: Y(-9), 'text-anchor': 'middle'}, 'Example loop');
+  }
+
+  function draw() {
+    const all = overall(loops);
+    $('verdict').textContent = all.text;
+    $('verdict').className = all.done ? (all.ok ? 'good' : 'bad') : '';
+    $('tools').hidden = !loops.length;
+    $('loops').replaceChildren(...loops.map((l, i) => {
+      const j = judge(l), li = document.createElement('li'), top = document.createElement('div');
+      top.className = 'top';
+      const name = document.createElement('b');
+      name.textContent = `Loop ${i + 1}: ${j.counts ? (j.pass ? 'pass' : 'fail') : 'not counted'}`;
+      name.className = j.counts ? (j.pass ? 'good' : 'bad') : '';
+      const del = document.createElement('button');
+      del.textContent = 'Remove';
+      del.setAttribute('aria-label', `Remove loop ${i + 1}`);
+      twoTaps(del, 'Tap again to remove', () => { loops.splice(i, 1); store(); draw(); });
+      top.append(name, del);
+      li.append(top);
+      const lines = [j.why, `End to start error: ${errorText(l)}`, `Walked ${l.metres.toFixed(0)} m, tracking ${trackingText(l)}`];
+      if (l.jump >= 1) lines.push(`The phone suddenly corrected itself by ${l.jump.toFixed(1)} m, so it had drifted about that far before then.`);
+      lines.push(l.when);
+      for (const t of lines) { const p = document.createElement('p'); p.textContent = t; li.append(p); }
+      return li;
+    }));
+    drawMap();
+  }
+
+  async function check() {
+    const stop = text => { $('check').textContent = text; $('open').disabled = true; };
+    if (!window.isSecureContext) return stop('Chrome only allows tracking on an https link or on localhost. Open this page that way.');
+    if (!navigator.xr) return stop('This browser can’t do the tracking. Open this page in Chrome on your Android phone.');
+    let ok = false;
+    try { ok = await navigator.xr.isSessionSupported('immersive-ar'); } catch { /* treated as no */ }
+    if (!ok) return stop('Chrome says this phone can’t do the tracking. Update Chrome and “Google Play Services for AR” in the Play Store, then reload. If it still says this, the phone isn’t supported.');
+    $('check').textContent = 'This phone supports the tracking. Stand near your start mark.';
+    $('open').disabled = false;
+  }
+
+  function show(t) {
+    const lost = rec.isLost(t);
+    $('walk').classList.toggle('lost', rec.walking && lost);
+    if (!rec.walking) {
+      const steady = rec.isSteady(t);
+      $('state').textContent = steady ? 'Tracking is steady' : 'Finding its position…';
+      $('hint').textContent = steady ? 'Stand on your mark, facing the way you’ll walk.' : 'Point the camera ahead and move the phone slowly from side to side.';
+      $('metres').textContent = '';
+      $('go').textContent = 'Start the loop';
+      $('go').disabled = !steady;
+      return;
+    }
+    if (lost !== rec.shownLost) {
+      rec.shownLost = lost;
+      if (lost && navigator.vibrate) navigator.vibrate([300, 150, 300]);
+    }
+    $('metres').textContent = `${rec.metres.toFixed(0)} m`;
+    $('state').textContent = lost ? 'Tracking lost' : rec.losses ? 'Tracking again' : 'Tracking';
+    $('hint').textContent = lost ? 'Stand still and point the camera ahead.' : 'walked so far';
+    $('go').textContent = lost ? 'End the loop here' : 'I’m back on my mark';
+    $('go').disabled = !lost && rec.metres < 5;   // guards against a double tap on Start
+  }
+
+  const now = () => performance.now();
+  function keep(loop) {
+    loop.when = rec.when;
+    loops.push(loop);
+    draw();
+    const j = judge(loop);
+    say(`Loop ${loops.length}: ${j.why}`);
+    store();
+  }
+
+  async function openCamera() {
+    $('open').disabled = true;
+    let s = null;
+    try {
+      const gl = document.createElement('canvas').getContext('webgl', {xrCompatible: true, alpha: true});
+      if (!gl) throw new Error('no WebGL');
+      s = await navigator.xr.requestSession('immersive-ar', {requiredFeatures: ['local', 'dom-overlay'], domOverlay: {root: $('walk')}});
+      session = s;
+      rec = new Recorder();
+      finishing = false;
+      s.addEventListener('end', () => {
+        session = null;
+        $('walk').className = '';
+        if (rec.walking) keep(rec.end(now(), true));  // the back button, or Chrome closed the camera
+        check();
+      });
+      await s.updateRenderState({baseLayer: new XRWebGLLayer(s, gl)});
+      const space = await s.requestReferenceSpace('local');
+      space.addEventListener('reset', () => rec.originReset());
+      $('walk').className = 'on';
+      show(now());
+      const onFrame = (t, frame) => {
+        if (session !== s) return;
+        s.requestAnimationFrame(onFrame);
+        const layer = s.renderState.baseLayer;
+        gl.bindFramebuffer(gl.FRAMEBUFFER, layer.framebuffer);
+        gl.clearColor(0, 0, 0, 0);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        const pose = frame.getViewerPose(space);
+        const p = pose && !pose.emulatedPosition ? pose.transform.position : null;
+        const at = now();
+        rec.frame(at, p && {x: p.x, y: p.y, z: p.z});
+        show(at);
+      };
+      s.requestAnimationFrame(onFrame);
+    } catch (e) {
+      if (s) await s.end().catch(() => {});
+      await check();
+      $('check').textContent = e.name === 'NotAllowedError'
+        ? 'Chrome wasn’t allowed to use the camera for tracking. Tap the button again and choose Allow.'
+        : `The camera view didn’t open (${e.name}: ${e.message}). Update Chrome and “Google Play Services for AR”, then try again.`;
+    }
+  }
+
+  $('open').onclick = openCamera;
+  $('go').onclick = () => {
+    const t = now();
+    if (!session || finishing) return;
+    if (!rec.walking) {
+      if (!rec.isSteady(t)) return;
+      const d = new Date(), two = n => String(n).padStart(2, '0');
+      rec.when = `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`;
+      rec.begin(t);
+      rec.shownLost = false;
+      return show(t);
+    }
+    finishing = true;
+    keep(rec.end(t));
+    session.end();
+  };
+  twoTaps($('quit'), 'Tap again to drop this loop', () => { if (session) { rec.walking = false; session.end(); } });
+
+  $('save').onclick = () => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([toCsv(loops)], {type: 'text/csv'}));
+    a.download = 'walk-test-log.csv';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    say('The log goes to your Downloads folder.');
+  };
+  $('copy').onclick = async () => {
+    try { await navigator.clipboard.writeText(toSummary(loops)); say('Copied. You can paste it into our chat.'); }
+    catch { say('Chrome wouldn’t copy it. Use “Save the log file” instead.'); }
+  };
+  twoTaps($('clear'), 'Tap again to clear', () => { loops = []; store(); say(''); draw(); });
+
+  draw();
+  check();
+}
+</script>
+</body>
+</html>
